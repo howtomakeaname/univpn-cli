@@ -34,6 +34,11 @@ type Config struct {
 	MTU               int               `json:"mtu,omitempty"`
 	MaxConnections    int               `json:"max_connections,omitempty"`
 	SessionMaxSeconds int               `json:"session_max_seconds,omitempty"`
+	// Keepalive drives application-level traffic through an already permitted
+	// destination. It is off unless KeepaliveSeconds is set.
+	KeepaliveSeconds int    `json:"keepalive_seconds,omitempty"`
+	KeepaliveTarget  string `json:"keepalive_target,omitempty"`
+	KeepalivePort    int    `json:"keepalive_port,omitempty"`
 }
 
 func Load(path string) (Config, error) {
@@ -99,8 +104,19 @@ func Load(path string) (Config, error) {
 	if c.SessionMaxSeconds != 0 && (c.SessionMaxSeconds < 60 || c.SessionMaxSeconds > 604800) {
 		return c, errors.New("session_max_seconds must be 0 or 60..604800; it limits local use, not gateway expiry")
 	}
-	if _, err = c.Policy(nil); err != nil {
+	if c, err = c.validateKeepalive(); err != nil {
 		return c, err
+	}
+	policy, err := c.Policy(nil)
+	if err != nil {
+		return c, err
+	}
+	// The probe target must already be permitted; a name needs a static hosts
+	// entry or a configured VPN DNS server.
+	if c.KeepaliveTarget != "" {
+		if err = policy.CheckTarget(c.KeepaliveTarget, c.KeepalivePort); err != nil {
+			return c, err
+		}
 	}
 	if _, err = c.TLS().Config(); err != nil {
 		return c, err
@@ -142,6 +158,34 @@ func (c Config) Policy(n *netstack.Network) (*netstack.Policy, error) {
 		p.DNS = append(p.DNS, ip)
 	}
 	return p, nil
+}
+
+// validateKeepalive checks the application-level probe settings and applies the
+// default port. A target or port without an interval is an error rather than a
+// silently ignored probe.
+func (c Config) validateKeepalive() (Config, error) {
+	if c.KeepaliveSeconds != 0 && (c.KeepaliveSeconds < 10 || c.KeepaliveSeconds > 86400) {
+		return c, errors.New("keepalive_seconds must be 0 or 10..86400")
+	}
+	if c.KeepaliveTarget == "" && c.KeepalivePort == 0 {
+		return c, nil
+	}
+	if c.KeepaliveTarget == "" {
+		return c, errors.New("keepalive_port requires keepalive_target")
+	}
+	if c.KeepaliveSeconds == 0 {
+		return c, errors.New("keepalive_target requires keepalive_seconds; the target alone does not enable the probe")
+	}
+	if c.KeepalivePort == 0 {
+		c.KeepalivePort = 22
+	}
+	if c.KeepalivePort < 1 || c.KeepalivePort > 65535 {
+		return c, errors.New("keepalive_port must be 1..65535")
+	}
+	if _, _, err := net.SplitHostPort(net.JoinHostPort(c.KeepaliveTarget, strconv.Itoa(c.KeepalivePort))); err != nil {
+		return c, errors.New("keepalive_target must be a single host or hostname without a port")
+	}
+	return c, nil
 }
 
 func ReadPassword(path string) ([]byte, error) {

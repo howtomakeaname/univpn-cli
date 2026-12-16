@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/howtomakeaname/univpn-cli/internal/config"
 	"github.com/howtomakeaname/univpn-cli/internal/vpn"
 )
 
@@ -60,5 +61,24 @@ func TestReconnectCancellationClosesBackoff(t *testing.T) {
 	}
 	if !errors.Is(waitReconnect(ctx, time.Hour), context.Canceled) {
 		t.Fatal("backoff ignored cancellation")
+	}
+}
+
+func TestKeepaliveTargetJoining(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		c    config.Config
+		want string
+	}{
+		{"disabled", config.Config{KeepaliveTarget: "10.44.0.2", KeepalivePort: 22}, ""},
+		{"no target", config.Config{KeepaliveSeconds: 60}, ""},
+		{"enabled", config.Config{KeepaliveSeconds: 60, KeepaliveTarget: "10.44.0.2", KeepalivePort: 22}, "10.44.0.2:22"},
+		{"hostname", config.Config{KeepaliveSeconds: 60, KeepaliveTarget: "atlas.internal", KeepalivePort: 443}, "atlas.internal:443"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := keepaliveTarget(tc.c); got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

@@ -5,10 +5,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os"
+	"strconv"
+	"sync"
 	"time"
 
 	"github.com/howtomakeaname/univpn-cli/internal/config"
+	"github.com/howtomakeaname/univpn-cli/internal/keepalive"
 	"github.com/howtomakeaname/univpn-cli/internal/netstack"
 	"github.com/howtomakeaname/univpn-cli/internal/proxy"
 	"github.com/howtomakeaname/univpn-cli/internal/vpn"
@@ -59,17 +63,42 @@ func connectOnce(ctx context.Context, c config.Config, input *bufio.Reader, pass
 	}
 	runCtx, stop := context.WithCancel(ctx)
 	defer stop()
-	errs := make(chan error, 2)
-	go func() { errs <- s.Run(runCtx, n.Inject, n.Receive) }()
+	errs := make(chan error, 3)
+	var workers sync.WaitGroup
+	workers.Add(2)
+	go func() { defer workers.Done(); errs <- s.Run(runCtx, n.Inject, n.Receive) }()
 	server := &proxy.Server{Dial: policy.DialContext, MaxConnections: c.MaxConnections}
-	go func() { errs <- server.Serve(runCtx, l) }()
+	go func() { defer workers.Done(); errs <- server.Serve(runCtx, l) }()
+	if target := keepaliveTarget(c); target != "" {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			errs <- keepalive.Run(runCtx, keepalive.Options{
+				Target:   target,
+				Interval: time.Duration(c.KeepaliveSeconds) * time.Second,
+				Dial:     policy.DialContext,
+				OnFailure: func(err error) {
+					fmt.Fprintln(os.Stderr, "uvpn:", err)
+				},
+			})
+		}()
+	}
 	fmt.Fprintf(os.Stderr, "READY mixed SOCKS5/HTTP proxy %s; %d allowed CIDR(s); Ctrl-C to stop.\n", l.Addr(), len(c.AllowCIDRs))
 	err = <-errs
 	stop()
 	s.Close()
 	l.Close()
-	<-errs // Join both workers before closing the TCP/IP stack.
+	workers.Wait() // Join every worker before closing the TCP/IP stack.
 	return err
+}
+
+// keepaliveTarget joins the configured probe target and port, or returns "" when
+// application-level probing is disabled.
+func keepaliveTarget(c config.Config) string {
+	if c.KeepaliveSeconds == 0 || c.KeepaliveTarget == "" {
+		return ""
+	}
+	return net.JoinHostPort(c.KeepaliveTarget, strconv.Itoa(c.KeepalivePort))
 }
 
 // connectLoop never resumes tokens. Retryable tunnel endings require a fresh

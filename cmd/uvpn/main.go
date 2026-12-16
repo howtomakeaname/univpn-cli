@@ -13,6 +13,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -56,6 +57,8 @@ func run() error {
 	passwordStdin := fs.Bool("password-stdin", false, "read VPN password from stdin (one line)")
 	otpStdin := fs.Bool("otp-stdin", false, "read requested verification code from stdin (one line)")
 	reconnectAttempts := fs.Int("reconnect-attempts", 0, "maximum fresh logins after tunnel interruption (0..10; default disabled)")
+	keepaliveSeconds := fs.Int("keepalive-seconds", 0, "application-level probe interval in seconds (0..86400; default from configuration)")
+	keepaliveTarget := fs.String("keepalive-target", "", "host:port probe target (default from configuration)")
 	if err := fs.Parse(os.Args[2:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -71,6 +74,19 @@ func run() error {
 	c, err := config.Load(*file)
 	if err != nil {
 		return err
+	}
+	if c, err = applyKeepaliveFlags(c, *keepaliveSeconds, *keepaliveTarget); err != nil {
+		return err
+	}
+	// An explicit target must still satisfy the destination policy.
+	if c.KeepaliveTarget != "" {
+		policy, err := c.Policy(nil)
+		if err != nil {
+			return err
+		}
+		if err = policy.CheckTarget(c.KeepaliveTarget, c.KeepalivePort); err != nil {
+			return err
+		}
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
@@ -148,6 +164,37 @@ func secret(ctx context.Context, prompt string, r *bufio.Reader, stdin bool) ([]
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
+}
+
+// applyKeepaliveFlags layers the command-line probe settings over the
+// configuration. A flag of 0 or "" leaves the configured value in place, so the
+// configuration stays the default and the flags stay per-invocation overrides.
+func applyKeepaliveFlags(c config.Config, seconds int, target string) (config.Config, error) {
+	if seconds != 0 {
+		if seconds < 10 || seconds > 86400 {
+			return c, errors.New("keepalive-seconds must be 0 or 10..86400")
+		}
+		c.KeepaliveSeconds = seconds
+	}
+	if target == "" {
+		return c, nil
+	}
+	host, portText, err := net.SplitHostPort(target)
+	if err != nil {
+		return c, errors.New("keepalive-target must be host:port")
+	}
+	port, err := strconv.ParseUint(portText, 10, 16)
+	if err != nil || port == 0 || port > 65535 {
+		return c, errors.New("keepalive-target port must be 1..65535")
+	}
+	if host == "" {
+		return c, errors.New("keepalive-target host must not be empty")
+	}
+	c.KeepaliveTarget, c.KeepalivePort = host, int(port)
+	if c.KeepaliveSeconds == 0 {
+		return c, errors.New("keepalive-target requires keepalive-seconds or keepalive_seconds in the configuration")
+	}
+	return c, nil
 }
 
 // inspect never sends application data, secrets, or an authentication request.

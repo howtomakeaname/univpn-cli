@@ -202,3 +202,51 @@ func TestRejectIPForOtherSession(t *testing.T) {
 		t.Fatal("injected truncated packet")
 	}
 }
+
+func TestCheckTargetRequiresPermittedDestination(t *testing.T) {
+	p := Policy{
+		Allow: []netip.Prefix{netip.MustParsePrefix("10.44.0.0/24")},
+		Hosts: map[string]netip.Addr{"atlas.internal": netip.MustParseAddr("10.44.0.2")},
+	}
+	for _, tc := range []struct {
+		name, host string
+		port       int
+		ok         bool
+	}{
+		{"no target", "", 0, true},
+		{"allowed address", "10.44.0.2", 22, true},
+		{"address outside allow_cidrs", "10.99.0.2", 22, false},
+		{"loopback address", "127.0.0.1", 22, false},
+		{"static host", "atlas.internal", 22, true},
+		{"static host with explicit port", "atlas.internal", 443, true},
+		{"unresolved name", "other.internal", 22, false},
+		{"target root label", "atlas.internal.", 22, true},
+		{"target upper case", "ATLAS.INTERNAL", 22, true},
+		{"zero port", "10.44.0.2", 0, false},
+		{"negative port", "10.44.0.2", -1, false},
+		{"oversized port", "10.44.0.2", 65536, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := p.CheckTarget(tc.host, tc.port); (err == nil) != tc.ok {
+				t.Fatalf("CheckTarget(%q, %d) = %v, want ok=%v", tc.host, tc.port, err, tc.ok)
+			}
+		})
+	}
+}
+
+func TestCheckTargetAcceptsConfiguredDNS(t *testing.T) {
+	// A name is acceptable when the VPN can resolve it, even before the
+	// resolved address is known.
+	p := Policy{
+		Allow: []netip.Prefix{netip.MustParsePrefix("10.44.0.0/24")},
+		DNS:   []netip.Addr{netip.MustParseAddr("10.44.0.53")},
+	}
+	if err := p.CheckTarget("other.internal", 22); err != nil {
+		t.Fatal(err)
+	}
+	// The same name without a resolver has nothing to resolve it.
+	bare := Policy{Allow: p.Allow}
+	if err := bare.CheckTarget("other.internal", 22); err == nil {
+		t.Fatal("accepted a name with no hosts entry and no DNS")
+	}
+}
