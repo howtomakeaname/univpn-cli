@@ -15,6 +15,7 @@ A Go CLI for UniVPN SSL VPN, with local **SOCKS5 and HTTP proxies**.
 - Rootless IPv4 networking with the gVisor TCP/IP stack. No system TUN device or route changes.
 - Verified TLS on both VPN channels, private CA support, and explicit certificate pinning.
 - Explicit destination CIDRs, VPN-side name resolution, bounded queues and independent keepalives.
+- An optional application-level keepalive probe that drives real traffic through an idle tunnel.
 - A single executable: `uvpn`, including an SSH `ProxyCommand` helper.
 - Explicit, bounded reconnect with fresh authentication; gateway revocation and unsupported security policies close the tunnel.
 
@@ -101,11 +102,33 @@ The old listener, UDP associations, network stack and both channels close before
 
 `session_max_seconds` optionally caps local session use (`0` disables the cap; otherwise `60..604800`). It does not extend the gateway's validity period. Keepalives detect connectivity; they are not token renewal.
 
+### Application-level keepalive
+
+The session already exchanges protocol frames on both TLS channels (`06` control, `65` data). Those frames keep the *session* alive, but they are not application traffic: a gateway or relay that tracks per-flow state can still let an idle tunnel decay. An optional probe drives one real connection through the tunnel on an interval:
+
+```sh
+uvpn connect -config uvpn.local.json -keepalive-seconds 60 -keepalive-target 10.20.30.40:22
+```
+
+Or in the configuration:
+
+```json
+{
+  "keepalive_seconds": 60,
+  "keepalive_target": "atlas.internal",
+  "keepalive_port": 22
+}
+```
+
+`keepalive_seconds` is `0` (disabled) or `10..86400`; `keepalive_port` defaults to `22`. The target must already be permitted — an address inside `allow_cidrs`, a static `hosts` entry, or a name resolvable through a configured VPN `dns` server. A target outside the policy is rejected when the configuration loads, before any credential is sent. Flags override the configuration; a flag of `0` or empty leaves the configured value in place.
+
+Each probe dials through the same destination policy the local proxy uses and closes immediately; it never exchanges application bytes. A failed probe is reported on stderr and retried on the next tick — it does **not** close the tunnel, because an unreachable target says nothing about the session. The probe is bounded by a 15-second timeout so a silent destination cannot hold the loop.
+
 **MFA is not persisted.** One-time codes are cleared after use, and session tokens stay in process memory and are cleared on shutdown. Every new login follows the gateway's authentication requirements. There is no implemented remember-device or cross-process token-resumption option; storing an SMS code would not provide either.
 
 ## Scope
 
-Supported: SOCKS5 CONNECT and UDP ASSOCIATE, ordinary HTTP and HTTP CONNECT over IPv4/TLS; explicit fresh-login reconnect; endpoint-policy detection and refusal when required checks cannot be completed.
+Supported: SOCKS5 CONNECT and UDP ASSOCIATE, ordinary HTTP and HTTP CONNECT over IPv4/TLS; explicit fresh-login reconnect; optional application-level keepalive probe; endpoint-policy detection and refusal when required checks cannot be completed.
 
 Not implemented: outer encrypted UDP/DTLS tunnels, legacy HTTP-authenticated VPN sessions, IPv6, IPsec, browser SSO, client-certificate login, endpoint compliance plugins, password changes, transparent connection migration or persistent MFA trust. A gateway requiring unsupported checks needs its official security components; the CLI never reports those checks as passed. Ordinary HTTP proxy requests use separate connections; use CONNECT for streaming upgrades. TCP-over-TCP performance depends on network conditions.
 

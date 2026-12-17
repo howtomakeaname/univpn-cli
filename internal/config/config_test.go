@@ -28,6 +28,9 @@ func TestPrivatePasswordPreservesSpaces(t *testing.T) {
 
 func TestConfigValidation(t *testing.T) {
 	base := `{"gateway":"vpn.example.com:443","listen":"127.0.0.1:7890","allow_cidrs":["10.44.0.2/32"]}`
+	// Keepalive cases that name a target also need a static hosts entry, because
+	// a probe target must resolve without consulting host DNS.
+	hosts := `{"gateway":"vpn.example.com:443","listen":"127.0.0.1:7890","allow_cidrs":["10.44.0.2/32"],"hosts":{"atlas.internal":"10.44.0.2"}}`
 	for _, tc := range []struct {
 		name, text string
 		ok         bool
@@ -37,6 +40,22 @@ func TestConfigValidation(t *testing.T) {
 		{"short session limit", strings.Replace(base, `"gateway"`, `"session_max_seconds":59,"gateway"`, 1), false},
 		{"negative session limit", strings.Replace(base, `"gateway"`, `"session_max_seconds":-1,"gateway"`, 1), false},
 		{"excessive session limit", strings.Replace(base, `"gateway"`, `"session_max_seconds":604801,"gateway"`, 1), false},
+		{"keepalive interval", strings.Replace(base, `"gateway"`, `"keepalive_seconds":60,"gateway"`, 1), true},
+		{"short keepalive interval", strings.Replace(base, `"gateway"`, `"keepalive_seconds":9,"gateway"`, 1), false},
+		{"negative keepalive interval", strings.Replace(base, `"gateway"`, `"keepalive_seconds":-1,"gateway"`, 1), false},
+		{"excessive keepalive interval", strings.Replace(base, `"gateway"`, `"keepalive_seconds":86401,"gateway"`, 1), false},
+		{"keepalive target without interval", strings.Replace(base, `"gateway"`, `"keepalive_target":"10.44.0.2","gateway"`, 1), false},
+		{"keepalive port without interval", strings.Replace(base, `"gateway"`, `"keepalive_port":22,"gateway"`, 1), false},
+		{"keepalive target and port", strings.Replace(base, `"gateway"`, `"keepalive_seconds":60,"keepalive_target":"10.44.0.2","keepalive_port":22,"gateway"`, 1), true},
+		{"keepalive port without target", strings.Replace(base, `"gateway"`, `"keepalive_seconds":60,"keepalive_port":22,"gateway"`, 1), false},
+		{"keepalive zero port", strings.Replace(base, `"gateway"`, `"keepalive_seconds":60,"keepalive_target":"10.44.0.2","keepalive_port":0,"gateway"`, 1), true},
+		{"keepalive oversized port", strings.Replace(base, `"gateway"`, `"keepalive_seconds":60,"keepalive_target":"10.44.0.2","keepalive_port":65536,"gateway"`, 1), false},
+		{"keepalive target with port", strings.Replace(base, `"gateway"`, `"keepalive_seconds":60,"keepalive_target":"10.44.0.2:22","gateway"`, 1), false},
+		{"keepalive target denied by policy", strings.Replace(base, `"gateway"`, `"keepalive_seconds":60,"keepalive_target":"10.99.0.2","gateway"`, 1), false},
+		{"keepalive static host with interval", strings.Replace(hosts, `"gateway"`, `"keepalive_seconds":60,"keepalive_target":"atlas.internal","gateway"`, 1), true},
+		{"keepalive static host with port", strings.Replace(hosts, `"gateway"`, `"keepalive_seconds":60,"keepalive_target":"atlas.internal","keepalive_port":443,"gateway"`, 1), true},
+		{"keepalive unresolved name", strings.Replace(base, `"gateway"`, `"keepalive_seconds":60,"keepalive_target":"other.internal","gateway"`, 1), false},
+		{"keepalive unresolved name with dns", strings.Replace(base, `"gateway"`, `"keepalive_seconds":60,"keepalive_target":"other.internal","dns":["10.44.0.53"],"gateway"`, 1), true},
 		{"public listener", strings.Replace(base, "127.0.0.1", "0.0.0.0", 1), false},
 		{"missing policy", strings.Replace(base, `["10.44.0.2/32"]`, `[]`, 1), false},
 		{"unknown key", strings.Replace(base, `"gateway"`, `"password":"unsafe","gateway"`, 1), false},

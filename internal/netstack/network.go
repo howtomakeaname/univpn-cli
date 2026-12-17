@@ -128,6 +128,37 @@ func (p *Policy) Allowed(ip netip.Addr) bool {
 	return false
 }
 
+// CheckTarget reports whether a keepalive target resolves to an already
+// permitted destination. It never dials: a static hosts entry must resolve
+// locally, and an explicit address must fall inside allow_cidrs. A name with no
+// hosts entry is accepted only when the VPN has a DNS server that could resolve
+// it; the resolved address is checked per dial, as for any proxy target.
+func (p *Policy) CheckTarget(host string, port int) error {
+	if host == "" {
+		return nil
+	}
+	if port < 1 || port > 65535 {
+		return errors.New("keepalive_port must be 1..65535")
+	}
+	if ip, err := netip.ParseAddr(host); err == nil {
+		if !p.Allowed(ip.Unmap()) {
+			return errors.New("keepalive_target must be an allowed IPv4 address or a static hosts entry")
+		}
+		return nil
+	}
+	name := strings.ToLower(strings.TrimSuffix(host, "."))
+	if ip, ok := p.Hosts[name]; ok {
+		if !p.Allowed(ip) {
+			return errors.New("keepalive_target must be an allowed IPv4 address or a static hosts entry")
+		}
+		return nil
+	}
+	if len(p.DNS) == 0 {
+		return errors.New("keepalive_target needs a static hosts entry or a configured VPN DNS server")
+	}
+	return nil
+}
+
 func (p *Policy) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
 	if network != "tcp" && network != "tcp4" && network != "udp" && network != "udp4" {
 		return nil, errors.New("proxy supports IPv4 TCP and UDP only")

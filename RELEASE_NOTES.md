@@ -1,5 +1,17 @@
 # UniVPN CLI v0.2.1 (experimental)
 
+- Add an optional application-level keepalive probe. The session's existing
+  `06`/`65` frames keep the session alive but are not application traffic, so a
+  gateway or relay that tracks per-flow state can still let an idle tunnel
+  decay. `keepalive_seconds` (`0` disables, otherwise `10..86400`),
+  `keepalive_target` and `keepalive_port` (default `22`) drive one real
+  connection through the same destination policy the local proxy uses, closed
+  immediately after dialing. The target is validated against `allow_cidrs`,
+  `hosts` and `dns` at configuration load time, before any credential is sent.
+  A failed probe is reported and retried on the next tick; it never closes the
+  tunnel. `-keepalive-seconds` and `-keepalive-target` override the
+  configuration. Tests cover interval, probe timeout, failure retry, target
+  policy rejection and a full TLS/MFA tunnel carrying the probe packet.
 - Preserve ordinary HTTP requests without inserting a default User-Agent or
   negotiating gzip on the application's behalf. Encoded response bytes remain
   encoded; explicit application headers remain unchanged. Raw HTTP regression

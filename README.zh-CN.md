@@ -75,6 +75,28 @@ uvpn connect -config uvpn.local.json -reconnect-attempts 3
 
 配置项 `session_max_seconds` 是本地使用时长上限：`0` 表示关闭，其他取值为 `60..604800` 秒。它不是网关令牌有效期，不会延长服务端会话。心跳用于保活与连通性检测，不等于令牌续期。
 
+### 应用层保活
+
+会话本身已经在两条 TLS 通道上交换协议帧（控制 `06`、数据 `65`）。这些帧维持的是**会话**存活，但它们不是应用流量：按流跟踪状态的网关或中继仍可能让空闲隧道衰减。可选探针按间隔在隧道里驱动一条真实连接：
+
+```sh
+uvpn connect -config uvpn.local.json -keepalive-seconds 60 -keepalive-target 10.20.30.40:22
+```
+
+也可以写进配置：
+
+```json
+{
+  "keepalive_seconds": 60,
+  "keepalive_target": "atlas.internal",
+  "keepalive_port": 22
+}
+```
+
+`keepalive_seconds` 取 `0`（关闭）或 `10..86400`；`keepalive_port` 默认 `22`。目标必须**已经**被允许——落在 `allow_cidrs` 内的地址、静态 `hosts` 条目，或通过已配置的 VPN `dns` 服务器可解析的名称。策略之外的目标在加载配置时即被拒绝，早于发送任何凭据。命令行参数覆盖配置；参数为 `0` 或空时保留配置值。
+
+每次探针通过本地代理使用的同一套目标策略拨号，然后立即关闭，不交换应用字节。探针失败只写 stderr 并在下一拍重试，**不会**关闭隧道——目标不可达说明不了会话状态。探针受 15 秒超时约束，静默目标不会卡住循环。
+
 **目前不持久化 MFA 状态。** 验证码仅用于当次认证，使用后清除；会话 token 仅在进程内存，关闭时清理。配置、可信证书指纹和密码文件路径可以持久保存，但没有“记住设备”或跨进程恢复会话的选项。保存短信验证码不能让它长期有效；重新启动客户端仍遵循网关的认证要求。
 
 若网关要求端点合规检查，CLI 会报告检查标识与模式并拒绝开启数据通道，需使用配套的官方安全组件；不会伪造检查通过结果。
@@ -105,9 +127,9 @@ make test
 make check
 ```
 
-测试覆盖 TLS CA/指纹与主机名拒绝、MFA、分片帧、连接取消、丢包后的 TCP 重传、并发 TCP/UDP 双通道转发、UDP 来源隔离与资源回收、HTTP 请求体、CONNECT 预读数据、目标白名单、合规拒绝和独立 MFA 的重连流程。支持 Linux/macOS/Windows 的 amd64/arm64 构建；各平台原生运行的覆盖以 Actions 结果为准，交叉编译不等于在每种硬件上实测。
+测试覆盖 TLS CA/指纹与主机名拒绝、MFA、分片帧、连接取消、丢包后的 TCP 重传、并发 TCP/UDP 双通道转发、UDP 来源隔离与资源回收、HTTP 请求体、CONNECT 预读数据、目标白名单、合规拒绝、独立 MFA 的重连流程，以及应用层保活探针的间隔、超时、失败重试与目标策略校验。支持 Linux/macOS/Windows 的 amd64/arm64 构建；各平台原生运行的覆盖以 Actions 结果为准，交叉编译不等于在每种硬件上实测。
 
-当前支持 SOCKS5 CONNECT/UDP ASSOCIATE、普通 HTTP 和 HTTP CONNECT；HTTP 普通请求使用独立连接，流式升级可走 CONNECT。暂不支持外层加密 UDP/DTLS 隧道、旧版 HTTP 认证 VPN 会话、IPv6、IPsec、端点合规插件、证书用户认证、浏览器 SSO、自动改密、连接透明迁移或持久 MFA 信任。TLS 隧道内承载 TCP 会有 TCP over TCP 的固有限制。
+当前支持 SOCKS5 CONNECT/UDP ASSOCIATE、普通 HTTP 和 HTTP CONNECT、显式重新登录、可选的应用层保活探针；HTTP 普通请求使用独立连接，流式升级可走 CONNECT。暂不支持外层加密 UDP/DTLS 隧道、旧版 HTTP 认证 VPN 会话、IPv6、IPsec、端点合规插件、证书用户认证、浏览器 SSO、自动改密、连接透明迁移或持久 MFA 信任。TLS 隧道内承载 TCP 会有 TCP over TCP 的固有限制。
 
 实网性能与设备检查见 [验证记录](docs/validation.md)，协议说明见 [协议说明](docs/protocol.md)。CI 在 Linux/macOS/Windows 运行测试，推送 `v*` 标签后构建六种发布包并创建预发布 Release。
 
